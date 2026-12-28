@@ -1612,6 +1612,15 @@ function renderPlanung(){
 
   const conflicts = computeConflicts();
 
+  // Bereits vergebene Zeiten pro Standort: locId -> Set(time)
+  const takenTimes = {};
+  state.locations.forEach(loc => takenTimes[loc.id] = new Set());
+  state.groups.forEach(g => {
+    Object.entries(state.plan[g.id] || {}).forEach(([locId, time]) => {
+      if(time && takenTimes[locId]) takenTimes[locId].add(time);
+    });
+  });
+
   let html = '<table class="plan-table"><thead><tr><th>Gruppe</th><th>Anreise</th><th>Abreise</th><th>Wünsche</th>';
   state.locations.forEach(loc => html += "<th>"+escapeHtml(loc.name)+"</th>");
   html += "<th>Battle</th><th>Auftritte</th></tr></thead><tbody>";
@@ -1632,6 +1641,8 @@ function renderPlanung(){
       html += '<select class="slot-select" data-group="'+g.id+'" data-loc="'+loc.id+'">';
       html += '<option value="">–</option>';
       loc.slots.forEach(t => {
+        // Nur freie Zeiten anbieten; die eigene aktuelle Zeit bleibt sichtbar.
+        if(t !== currentVal && takenTimes[loc.id].has(t)) return;
         html += '<option value="'+t+'" '+(currentVal===t?"selected":"")+'>'+t+'</option>';
       });
       html += "</select></td>";
