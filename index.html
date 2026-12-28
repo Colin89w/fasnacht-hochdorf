@@ -293,6 +293,7 @@ td.conflict .warn-icon{color:var(--danger);margin-right:4px;cursor:help;}
 
 .plan-table th, .plan-table td{white-space:nowrap;}
 .plan-table td.group-name-cell{font-weight:600;}
+.plan-table td.time-cell{white-space:nowrap;text-align:center;font-size:13px;}
 .plan-table td.wishes-cell{white-space:normal;max-width:220px;font-size:12px;color:#444;}
 
 .footer-note{margin-top:10px;font-size:13px;color:#555;}
@@ -438,7 +439,7 @@ td.conflict .warn-icon{color:var(--danger);margin-right:4px;cursor:help;}
   <section id="tab-planung" class="tab-content">
     <h2>Auftritte-Planung</h2>
     <div class="toolbar">
-      <button class="btn btn-big btn-gold" id="btnGeneratePlan">🎲 Grobplan generieren</button>
+      <button class="btn btn-big btn-gold" id="btnGeneratePlan" title="Füllt nur leere Zellen; bereits gesetzte Zuteilungen bleiben erhalten">🎲 Grobplan generieren</button>
       <button class="btn btn-secondary" id="btnSavePlan">💾 Speichern</button>
       <button class="btn btn-secondary" id="btnResetPlan">↺ Zurücksetzen</button>
       <button class="btn btn-secondary" id="btnPrintPlan">🖨 Drucken</button>
@@ -1057,6 +1058,10 @@ function battleSlotLabel(idx){
    GROBPLAN-ALGORITHMUS (generatePlan)
    ------------------------------------------------------------------
    Erzeugt automatisch eine Zuteilung von Gruppen auf Standort-Zeitslots.
+   Bereits ausgefüllte Zellen im Plan (z.B. von Hand gesetzt) bleiben
+   unverändert, belegen ihren Slot und zählen zu den Auftritten der Gruppe;
+   es werden nur noch leere Zellen aufgefüllt. Für eine komplette
+   Neugenerierung vorher „Zurücksetzen" verwenden.
    Battle-Slots (Tab 3) blockieren die betroffenen Gruppen zeitlich (Puffer-
    konflikte werden vermieden), zählen aber NICHT zu den gewünschten
    Auftritten – Battle ist ein separater Programmpunkt. Der Rest wird per
@@ -1082,10 +1087,19 @@ function generatePlan(){
   const buffer = state.minBuffer || 30;
   const battleTimes = getBattleSlotTimes();
 
-  // Neuer, leerer Plan (Standort-Zuteilungen). Battle-Zuteilungen bleiben
-  // unverändert in state.battles, sie werden hier nur gelesen.
+  // Plan (Standort-Zuteilungen). Bereits ausgefüllte Zellen (z.B. von Hand
+  // gesetzt) bleiben unverändert erhalten; der Algorithmus füllt nur die noch
+  // leeren Zellen auf. Battle-Zuteilungen bleiben unverändert in
+  // state.battles, sie werden hier nur gelesen.
+  const validLocIds = new Set(state.locations.map(l => l.id));
   const newPlan = {};
-  state.groups.forEach(g => newPlan[g.id] = {});
+  state.groups.forEach(g => {
+    newPlan[g.id] = {};
+    const existing = state.plan[g.id] || {};
+    Object.entries(existing).forEach(([locId, time]) => {
+      if(time && validLocIds.has(locId)) newPlan[g.id][locId] = time;
+    });
+  });
 
   // 1) Battle-Slots zuerst setzen: sie blockieren die jeweiligen Gruppen.
   const blocked = {}; // groupId -> [{start,end}]
@@ -1100,6 +1114,15 @@ function generatePlan(){
   // Belegung pro Standort+Zeitslot: locId -> { time: groupId }
   const locUsage = {};
   state.locations.forEach(loc => locUsage[loc.id] = {});
+
+  // Bereits gesetzte Zuteilungen belegen ihre Slots und blockieren die Gruppe.
+  state.groups.forEach(g => {
+    Object.entries(newPlan[g.id]).forEach(([locId, time]) => {
+      locUsage[locId][time] = g.id;
+      const min = parseTimeToMinutes(time);
+      if(min !== null) blocked[g.id].push({start:min, end:min});
+    });
+  });
 
   function locSizeCategory(loc){
     if(/brauisaal|brauiplatz/i.test(loc.name)) return "big";
@@ -1142,12 +1165,20 @@ function generatePlan(){
     // Battle-Auftritte zählen NICHT zu den gewünschten Auftritten dazu (Battle
     // ist ein separater Programmpunkt); blocked[g.id] dient hier nur dazu,
     // Zeitkonflikte mit dem Battle-Slot zu vermeiden (Mindestpuffer).
-    const remaining = target;
+    const WISH_TIME_TOLERANCE = 45; // Minuten
+    const consumedWishIds = new Set();
+
+    // Bereits gesetzte Auftritte zählen mit; Wünsche, die dadurch schon
+    // erfüllt sind (gleicher Standort), werden nicht nochmals berücksichtigt.
+    const preset = Object.keys(newPlan[g.id]);
+    preset.forEach(locId => {
+      const w = (g.wishes||[]).find(w => !consumedWishIds.has(w.id) && w.locationId === locId);
+      if(w) consumedWishIds.add(w.id);
+    });
+    const remaining = Math.max(0, target - preset.length);
 
     const wantedCategory = groupSizeCategory(g);
     let assigned = 0;
-    const consumedWishIds = new Set();
-    const WISH_TIME_TOLERANCE = 45; // Minuten
 
     for(let attempt = 0; attempt < remaining; attempt++){
       let candidates = [];
@@ -1207,7 +1238,7 @@ function generatePlan(){
       assigned++;
     }
 
-    const totalAssigned = assigned;
+    const totalAssigned = preset.length + assigned;
     if(totalAssigned < target){
       unmet.push({
         group:g,
@@ -1581,13 +1612,15 @@ function renderPlanung(){
 
   const conflicts = computeConflicts();
 
-  let html = '<table class="plan-table"><thead><tr><th>Gruppe</th><th>Wünsche</th>';
+  let html = '<table class="plan-table"><thead><tr><th>Gruppe</th><th>Anreise</th><th>Abreise</th><th>Wünsche</th>';
   state.locations.forEach(loc => html += "<th>"+escapeHtml(loc.name)+"</th>");
   html += "<th>Battle</th><th>Auftritte</th></tr></thead><tbody>";
 
   state.groups.forEach(g => {
     html += '<tr class="'+(g.type==="Stamm"?"row-stamm":"row-gast")+'">';
     html += '<td class="group-name-cell">'+escapeHtml(g.name)+"</td>";
+    html += '<td class="time-cell">'+escapeHtml(g.arrival||"–")+"</td>";
+    html += '<td class="time-cell">'+escapeHtml(g.departure||"–")+"</td>";
     html += '<td class="wishes-cell">'+wishesListHtml(g)+"</td>";
 
     state.locations.forEach(loc => {
